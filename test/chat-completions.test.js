@@ -196,15 +196,152 @@ test("a clicked control with no visible change is not clicked repeatedly", async
     });
   }, errors);
   client.done = (text) => answers.push(text);
-  client.act = async (steps) => {
+  client.act = async (steps, localOnly, onFeedback) => {
     actions.push(steps);
-    return "No visible change. Inspect the screenshot before continuing.";
+    const feedback =
+      "No visible change near the click. Remaining actions were skipped.";
+    onFeedback?.(steps[0], feedback);
+    return feedback;
   };
   await client.ask("Click that button.");
   assert.equal(request, 3);
   assert.equal(actions.length, 1);
   assert.deepEqual(answers, ["Stopped."]);
   assert.deepEqual(errors, []);
+});
+
+test("a fresh plan may click the same position again after intermediate steps", async () => {
+  const errors = [],
+    actions = [],
+    answers = [];
+  let request = 0;
+  const client = makeClient(async () => {
+    request++;
+    if (request === 2)
+      return Response.json({
+        choices: [{ message: { content: "Finished." } }],
+      });
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "tool_calls",
+          message: {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: "fresh-plan",
+                type: "function",
+                function: {
+                  name: "desktop",
+                  arguments: JSON.stringify({
+                    steps: [
+                      { action: "click", x: 500, y: 500 },
+                      { action: "press", text: "tab" },
+                      { action: "click", x: 500, y: 500 },
+                    ],
+                  }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  }, errors);
+  client.act = async (steps) => {
+    actions.push(steps);
+    return "Executed";
+  };
+  client.done = (text) => answers.push(text);
+  await client.ask("Click, move to the next field, then click the same place.");
+  assert.equal(request, 2);
+  assert.equal(actions.length, 1);
+  assert.deepEqual(actions[0], [
+    { action: "click", x: 500, y: 500 },
+    { action: "press", text: "tab" },
+    { action: "click", x: 500, y: 500 },
+  ]);
+  assert.deepEqual(answers, ["Finished."]);
+  assert.deepEqual(errors, []);
+});
+
+test("only the click that ran and produced uncertain feedback is recorded", async () => {
+  const errors = [],
+    actions = [],
+    answers = [],
+    requests = [];
+  let request = 0;
+  const batch = (id, steps) =>
+    Response.json({
+      choices: [
+        {
+          finish_reason: "tool_calls",
+          message: {
+            role: "assistant",
+            tool_calls: [
+              {
+                id,
+                type: "function",
+                function: {
+                  name: "desktop",
+                  arguments: JSON.stringify({ steps }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  const client = makeClient(async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    request++;
+    if (request === 1)
+      return batch("interrupted", [
+        { action: "click", x: 500, y: 500 },
+        { action: "click", x: 700, y: 400 },
+      ]);
+    if (request === 2)
+      return batch("second-never-ran", [{ action: "click", x: 700, y: 400 }]);
+    if (request === 3)
+      return batch("first-really-failed", [
+        { action: "click", x: 504, y: 497 },
+      ]);
+    return Response.json({
+      choices: [{ message: { content: "Finished." } }],
+    });
+  }, errors);
+  const feedback =
+    "No visible change near the click. Remaining actions were skipped.";
+  let executed = 0;
+  client.act = async (steps, localOnly, onFeedback) => {
+    actions.push(steps);
+    if (executed++ === 0) {
+      // Only the first click actually ran; the later click was skipped.
+      onFeedback?.(steps[0], feedback);
+      return feedback;
+    }
+    return "The screen changed. Check the result in the new image before continuing.";
+  };
+  client.done = (text) => answers.push(text);
+  await client.ask("Try the batch.");
+  assert.equal(request, 4);
+  assert.equal(
+    actions.length,
+    2,
+    "the unexecuted second click was not blocked",
+  );
+  assert.deepEqual(actions[1], [{ action: "click", x: 700, y: 400 }]);
+  assert.deepEqual(answers, ["Finished."]);
+  assert.deepEqual(errors, []);
+  const toolTexts = requests
+    .flatMap((body) => body.messages)
+    .filter((message) => message.role === "tool")
+    .map((message) => message.content);
+  const skipped = toolTexts.find((text) =>
+    text.startsWith("Skipped repeated click:"),
+  );
+  assert.match(skipped, /earlier executed click/);
+  assert.doesNotMatch(skipped, /double_click/);
 });
 
 test("stale targets end the turn quietly while API failures still report", async () => {

@@ -4,21 +4,21 @@ const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
 const { tool, validate, LocalCommands } = require("./commands");
 
-// Do not press the same control again when the previous attempt produced no
-// visible change. Small coordinate drift is still the same physical target.
-function repeatsIneffectiveClick(history, steps) {
-  const prior = history.slice();
+// Do not press a control again when an earlier executed click produced no
+// visible change. Only observed failures are passed in as history. Proposed
+// steps in the same batch are not failures: an intervening Tab or other action
+// can legitimately change the screen before the model clicks there again.
+function repeatsIneffectiveClick(observed, steps) {
   for (const step of steps) {
     if (!String(step?.action || "").includes("click")) continue;
     if (!Number.isFinite(step.x) || !Number.isFinite(step.y)) continue;
-    const repeated = prior.some(
+    const repeated = observed.some(
       (old) =>
         old.action === step.action &&
         Math.abs(step.x - old.x) <= 12 &&
         Math.abs(step.y - old.y) <= 12,
     );
     if (repeated) return true;
-    prior.push({ action: step.action, x: step.x, y: step.y });
   }
   return false;
 }
@@ -363,24 +363,24 @@ class ChatCompletions {
             role: "tool",
             tool_call_id: call.id,
             content:
-              "Skipped repeated click: the previous attempt at this location produced no visible change. Do not click there again in this task. Inspect the latest screenshot and choose a different target, use the explicit double_click action if appropriate, or explain what is blocking the task.",
+              "Skipped repeated click: an earlier executed click at this location produced no visible change. Do not retry it or assume it worked. Inspect the latest screenshot and choose a different target, wait for the screen to change, or explain what is blocking the task.",
           });
           continue;
         }
-        const result = await this.act(steps);
+        const result = await this.act(steps, false, (executed, feedback) => {
+          if (
+            /No visible change/i.test(String(feedback || "")) &&
+            String(executed?.action || "").includes("click") &&
+            Number.isFinite(executed.x) &&
+            Number.isFinite(executed.y)
+          )
+            ineffectiveClicks.push({
+              action: executed.action,
+              x: executed.x,
+              y: executed.y,
+            });
+        });
         if (turn.signal.aborted) return;
-        if (/No visible change/i.test(String(result || "")))
-          for (const step of steps)
-            if (
-              String(step?.action || "").includes("click") &&
-              Number.isFinite(step.x) &&
-              Number.isFinite(step.y)
-            )
-              ineffectiveClicks.push({
-                action: step.action,
-                x: step.x,
-                y: step.y,
-              });
         messages.at(-1).content.splice(1);
         messages.push(message, {
           role: "tool",

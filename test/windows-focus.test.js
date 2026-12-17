@@ -2,16 +2,23 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { restoreWindowsFocus } = require("../app/controls/windows-focus");
 
-function setup({ active = null, cancelOnHide = false } = {}) {
+function setup({
+  active = null,
+  cancelOnHide = false,
+  cancelOnShow = false,
+  cancelOnActive = false,
+  focused = true,
+  target = { window: "original" },
+} = {}) {
   const state = {
     epoch: 1,
     requested: 1,
     visible: true,
-    focused: true,
+    focused,
     hides: 0,
     shows: 0,
     stopped: [],
-    target: { window: "original" },
+    target,
   };
   const bar = {
     isDestroyed: () => false,
@@ -26,9 +33,15 @@ function setup({ active = null, cancelOnHide = false } = {}) {
       state.shows++;
       state.visible = true;
       state.focused = false;
+      if (cancelOnShow) state.epoch++;
     },
   };
-  const driver = { active: () => active ?? state.target };
+  const driver = {
+    active: () => {
+      if (cancelOnActive) state.epoch++;
+      return active ?? state.target;
+    },
+  };
   const run = () =>
     restoreWindowsFocus({
       bar,
@@ -111,4 +124,48 @@ test("Windows focus restoration continues only for the original foreground targe
   assert.equal(state.shows, 1);
   assert.deepEqual(state.stopped, []);
   assert.equal(state.focused, false);
+});
+
+test("normal blur with a different foreground target stops before touching visibility", async () => {
+  const { state, run } = setup({ active: "window B", focused: false });
+  assert.equal(await run(), false);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.equal(state.visible, true);
+  assert.deepEqual(state.stopped, [
+    "Paused · Focus the intended window and try voice again.",
+  ]);
+});
+
+test("normal blur with the original target already foreground continues", async () => {
+  const { state, run } = setup({ focused: false });
+  assert.equal(await run(), true);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.deepEqual(state.stopped, []);
+});
+
+test("cancellation triggered by showInactive prevents voice from continuing", async () => {
+  const { state, run } = setup({ cancelOnShow: true });
+  assert.equal(await run(), false);
+  assert.equal(state.hides, 1);
+  assert.equal(state.shows, 1);
+  assert.equal(state.visible, true);
+  assert.deepEqual(state.stopped, []);
+});
+
+test("cancellation during the final active-window check prevents voice from continuing", async () => {
+  const { state, run } = setup({ cancelOnActive: true });
+  assert.equal(await run(), false);
+  assert.equal(state.hides, 1);
+  assert.equal(state.shows, 1);
+  assert.deepEqual(state.stopped, []);
+});
+
+test("automatic startup without a handoff target is preserved", async () => {
+  const { state, run } = setup({ target: null, active: "anything" });
+  assert.equal(await run(), true);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.deepEqual(state.stopped, []);
 });

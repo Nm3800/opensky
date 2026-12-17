@@ -725,18 +725,18 @@ async function openProgram(name) {
   else await shell.openExternal(target);
 }
 let executing;
-async function act(steps, localOnly = false) {
+async function act(steps, localOnly = false, onFeedback) {
   validate(steps);
-  return runBatch(steps, localOnly);
+  return runBatch(steps, localOnly, undefined, onFeedback);
 }
 // A workflow resolves names as the desktop changes. Keep ownership of the
 // desktop and the expected pointer for the entire sequence, including waits.
-async function runBatch(steps, localOnly, resolveStep) {
+async function runBatch(steps, localOnly, resolveStep, onFeedback) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const token = (executing = epoch);
   try {
-    return await execute(steps, localOnly, resolveStep);
+    return await execute(steps, localOnly, resolveStep, onFeedback);
   } finally {
     if (executing === token) executing = undefined;
   }
@@ -751,7 +751,7 @@ async function keyboardTarget(signal) {
   if (!target) throw Error(tr("Paused · The target changed. Ask again."));
   return target;
 }
-async function execute(steps, localOnly, resolveStep) {
+async function execute(steps, localOnly, resolveStep, onFeedback) {
   disarm();
   if (!localOnly) shortcuts.reset();
   const token = epoch;
@@ -823,7 +823,11 @@ async function execute(steps, localOnly, resolveStep) {
       if (localOnly) return;
       if (token !== epoch) throw Error("Cancelled");
       const feedback = await guard.after(s, index < steps.length - 1);
-      if (feedback) result = [result, feedback].filter(Boolean).join(" ");
+      if (feedback) {
+        result = [result, feedback].filter(Boolean).join(" ");
+        // Report only a step that actually ran and produced this feedback.
+        onFeedback?.(s, feedback);
+      }
     };
     if (before.pressed) {
       await delay(55);
@@ -1061,8 +1065,8 @@ function connect() {
       if (command !== undefined) return navigate(command);
       numbers.clear();
     },
-    act: (steps, localOnly) =>
-      act(steps, !!localOnly && !steps.some((s) => needsReview(s))),
+    act: (steps, localOnly, onFeedback) =>
+      act(steps, !!localOnly && !steps.some((s) => needsReview(s)), onFeedback),
     done: finish,
     preview: () => visibility?.restore(),
     error: (message) => {
@@ -1255,6 +1259,8 @@ ipcMain.handle("voice", async (_, automatic = false) => {
     }))
   )
     return;
+  // The async focus check may have yielded to Stop or another takeover.
+  if (requested !== epoch) return;
   voice = true;
   ui("busy", false);
   tray.setToolTip(listeningTip());
