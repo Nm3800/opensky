@@ -9,6 +9,7 @@ function setup({
   cancelOnActive = false,
   focused = true,
   target = { window: "original" },
+  destroyed = false,
 } = {}) {
   const state = {
     epoch: 1,
@@ -19,9 +20,10 @@ function setup({
     shows: 0,
     stopped: [],
     target,
+    destroyed,
   };
   const bar = {
-    isDestroyed: () => false,
+    isDestroyed: () => state.destroyed,
     isVisible: () => state.visible,
     isFocused: () => state.focused,
     hide: () => {
@@ -164,6 +166,66 @@ test("cancellation during the final active-window check prevents voice from cont
 
 test("automatic startup without a handoff target is preserved", async () => {
   const { state, run } = setup({ target: null, active: "anything" });
+  assert.equal(await run(), true);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.deepEqual(state.stopped, []);
+});
+
+test("a hidden bar with a known target refuses a foreground mismatch without changing visibility", async () => {
+  const { state, run } = setup({ active: "window B", focused: false });
+  state.visible = false;
+  assert.equal(await run(), false);
+  assert.equal(state.visible, false);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.deepEqual(state.stopped, [
+    "Paused · Focus the intended window and try voice again.",
+  ]);
+});
+
+test("a hidden bar still continues when the known target owns the foreground", async () => {
+  const { state, run } = setup({ focused: false });
+  state.visible = false;
+  assert.equal(await run(), true);
+  assert.equal(state.visible, false);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.deepEqual(state.stopped, []);
+});
+
+test("a destroyed bar and missing active-window verification pause for a known target", async () => {
+  const destroyed = setup({ active: "window B", destroyed: true });
+  assert.equal(await destroyed.run(), false);
+  assert.equal(destroyed.state.hides, 0);
+  assert.equal(destroyed.state.shows, 0);
+  assert.equal(destroyed.state.stopped.length, 1);
+  const unavailable = setup({ active: "window B", focused: false });
+  unavailable.state.visible = false;
+  const result = await restoreWindowsFocus({
+    bar: null,
+    target: unavailable.state.target,
+    driver: {},
+    cancelled: () => false,
+    stop: (message) => unavailable.state.stopped.push(message),
+    tr: (text) => text,
+    platform: "win32",
+  });
+  assert.equal(result, false);
+  assert.equal(unavailable.state.hides, 0);
+  assert.equal(unavailable.state.shows, 0);
+  assert.deepEqual(unavailable.state.stopped, [
+    "Paused · Focus the intended window and try voice again.",
+  ]);
+});
+
+test("a hidden bar without a handoff target preserves automatic startup", async () => {
+  const { state, run } = setup({
+    target: null,
+    active: "anything",
+    focused: false,
+  });
+  state.visible = false;
   assert.equal(await run(), true);
   assert.equal(state.hides, 0);
   assert.equal(state.shows, 0);
