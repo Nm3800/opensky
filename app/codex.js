@@ -9,6 +9,7 @@ const { ready, transcribe } = require("./local-services");
 const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
 const { takeProviderEnvironment } = require("./providers");
+const { pauseWarning } = require("./controls/pause-warning");
 
 function command() {
   const win = process.platform === "win32";
@@ -589,18 +590,22 @@ class Subscription {
   // tear down the voice session. Reset the guard and wait for the next request.
   recover(message) {
     if (this.closed) return;
+    const warning = pauseWarning(message, this.tr);
     // Quiet recovery is only for a live desktop voice session. A typed
     // request, headless CLI run or other non-voice caller must receive a
     // visible error so paused/refused work exits with a failure status.
     if (
       this.activeVoice?.() !== true ||
-      !/^(?:Paused|Action cancelled|Cancelled|Unsupported (?:shortcut|action|app)|Record 1–15 seconds|Pointer outside|No current screen|Windows blocked input)/i.test(
-        String(message || ""),
-      )
+      (!warning &&
+        !/^(?:Paused|Action cancelled|Cancelled|Unsupported (?:shortcut|action|app)|Record 1–15 seconds|Pointer outside|No current screen|Windows blocked input)/i.test(
+          String(message || ""),
+        ))
     )
       return this.fail(message);
     this.interrupt();
-    this.done("");
+    // A native press may already have reached the app. Keep the voice session
+    // alive, but show a localized pause reason instead of an empty success.
+    this.done(warning);
   }
 }
 module.exports = { Subscription, Server };

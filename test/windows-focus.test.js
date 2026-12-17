@@ -10,6 +10,7 @@ function setup({
   focused = true,
   target = { window: "original" },
   destroyed = false,
+  automatic = true,
 } = {}) {
   const state = {
     epoch: 1,
@@ -21,6 +22,7 @@ function setup({
     stopped: [],
     target,
     destroyed,
+    automatic,
   };
   const bar = {
     isDestroyed: () => state.destroyed,
@@ -53,6 +55,7 @@ function setup({
       stop: (message) => state.stopped.push(message),
       tr: (text) => text,
       platform: "win32",
+      automatic: state.automatic,
     });
   return { state, run };
 }
@@ -230,4 +233,20 @@ test("a hidden bar without a handoff target preserves automatic startup", async 
   assert.equal(state.hides, 0);
   assert.equal(state.shows, 0);
   assert.deepEqual(state.stopped, []);
+});
+
+test("a manual start without a handoff target pauses even when the bar stayed focused", async () => {
+  const { state, run } = setup({
+    target: null,
+    automatic: false,
+    focused: true,
+  });
+  assert.equal(await run(), false);
+  assert.equal(state.hides, 0);
+  assert.equal(state.shows, 0);
+  assert.equal(state.visible, true);
+  assert.equal(state.focused, true);
+  assert.deepEqual(state.stopped, [
+    "Paused · Focus the intended window and try voice again.",
+  ]);
 });

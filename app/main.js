@@ -229,7 +229,9 @@ const guard = new Guard({
       : screen.dipToScreenRect(null, display.bounds);
   },
   showLabel: mark,
-  read: () => media("frame"),
+  // Guard verification also reads the screen. During voice the bar is shown
+  // between captures, so hide it only around this foreground read as well.
+  read: () => captureWithoutOwnBar(),
   approve: async (proposal) => {
     let keyboard = false;
     // Voice can cancel an explicit prompt only while an active local
@@ -643,6 +645,18 @@ function arm() {
 let requestId = 0;
 const requests = new Map();
 ipcMain.on("result", (_, id, value, error) => requests.get(id)?.(value, error));
+// Raw guard reads bypass the provider frame path. During voice, hide only the
+// bar we parked for this read and make it available again immediately after.
+async function captureWithoutOwnBar() {
+  if (voice !== true || !visibility || !visibility.park())
+    return media("frame");
+  try {
+    await delay(55);
+    return await media("frame");
+  } finally {
+    visibility.restore();
+  }
+}
 async function capture() {
   const output = await driver.monitor();
   const shot = await driver.screenshot(output.name);
@@ -1031,8 +1045,10 @@ function connect() {
     custom: CustomGateway,
   }[mode];
   let settled;
-  function prepare() {
-    if (!voice && !reviewing() && visibility.park()) {
+  function prepare(forCapture = false) {
+    // A provider may call prepare when a turn starts. During voice only an
+    // explicit capture preparation may hide the bar; it is restored after read.
+    if ((!voice || forCapture) && !reviewing() && visibility.park()) {
       tray.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
       settled = delay(55);
     }
@@ -1087,16 +1103,23 @@ function connect() {
     },
     frame: async (background = false) => {
       const token = epoch;
+      // During voice the bar stays available between captures, including Stop.
+      // Hide it for every capture, then restore it after the frame is read.
+      const hideForCapture = background !== true || voice === true;
       // Keep the sharing indicator and Stop button visible between commands.
-      if (background !== true) prepare();
-      await settled;
-      if (token !== epoch || reviewing()) return "";
-      const count = reviewCount();
-      const frame =
-        (background !== true && guard.takeFrame()) || (await media("frame"));
-      return token === epoch && count === reviewCount() && !reviewing()
-        ? frame
-        : "";
+      if (hideForCapture) prepare(true);
+      try {
+        await settled;
+        if (token !== epoch || reviewing()) return "";
+        const count = reviewCount();
+        const frame =
+          (background !== true && guard.takeFrame()) || (await media("frame"));
+        return token === epoch && count === reviewCount() && !reviewing()
+          ? frame
+          : "";
+      } finally {
+        if (hideForCapture && voice) visibility?.restore();
+      }
     },
     arm,
   }));
@@ -1256,6 +1279,7 @@ ipcMain.handle("voice", async (_, automatic = false) => {
       cancelled: () => requested !== epoch,
       stop,
       tr,
+      automatic: automatic === true,
     }))
   )
     return;

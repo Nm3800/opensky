@@ -10,15 +10,18 @@ async function restoreWindowsFocus({
   stop,
   tr,
   platform = process.platform,
+  automatic = false,
 }) {
   if (cancelled()) return false;
-  // Automatic startup has no previous window to restore, and other platforms
-  // use their own release path.
-  if (platform !== "win32" || !target) return true;
+  // Other platforms use their own release path.
+  if (platform !== "win32") return true;
   const refuse = () => {
     stop(tr("Paused · Focus the intended window and try voice again."));
     return false;
   };
+  // Only automatic startup may proceed without a previous window. A manual
+  // start without a handoff target cannot be verified, so pause and explain.
+  if (!target) return automatic === true ? true : refuse();
   const wrongTarget = () => {
     if (typeof driver?.active !== "function") return true;
     try {

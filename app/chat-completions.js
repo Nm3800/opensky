@@ -3,6 +3,7 @@ const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
 const { tool, validate, LocalCommands } = require("./commands");
+const { pauseWarning } = require("./controls/pause-warning");
 
 // Do not press a control again when an earlier executed click produced no
 // visible change. Only observed failures are passed in as history. Proposed
@@ -392,15 +393,19 @@ class ChatCompletions {
     } catch (e) {
       if (turn.signal.aborted) return;
       const message = String(e?.message || "");
+      const warning = pauseWarning(message, this.tr);
       if (
         this.activeVoice?.() === true &&
-        /^(?:Paused|Action cancelled|Cancelled|Unsupported (?:shortcut|action|app)|Record 1–15 seconds|Pointer outside|No current screen|Windows blocked input)/i.test(
-          message,
-        )
+        (warning ||
+          /^(?:Paused|Action cancelled|Cancelled|Unsupported (?:shortcut|action|app)|Record 1–15 seconds|Pointer outside|No current screen|Windows blocked input)/i.test(
+            message,
+          ))
       ) {
         this.turn = null;
         this.cancel?.();
-        this.done("");
+        // A native press may already have reached the app. Keep the voice
+        // session alive, but display a localized warning instead of silence.
+        this.done(warning);
       } else
         this.fail(
           e?.name === "TimeoutError" || e instanceof IncompleteResponseError
